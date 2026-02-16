@@ -150,13 +150,31 @@ export async function registerRoutes(
   app.post("/api/inbound", upload.any(), async (req: Request, res: Response) => {
     try {
       log("Inbound email received via SendGrid webhook");
+      log(`Inbound fields: ${Object.keys(req.body || {}).join(", ")}`);
 
-      const senderEmail = req.body.from || req.body.envelope?.from || "";
-      const emailMatch = senderEmail.match(/<(.+?)>/) || [null, senderEmail];
-      const fromAddress = (emailMatch[1] || senderEmail).trim().toLowerCase();
+      let fromAddress = "";
+
+      if (req.body.envelope) {
+        try {
+          const envelope = typeof req.body.envelope === "string"
+            ? JSON.parse(req.body.envelope)
+            : req.body.envelope;
+          fromAddress = (envelope.from || "").trim().toLowerCase();
+          log(`Inbound: envelope from = ${fromAddress}`);
+        } catch (e) {
+          log(`Inbound: Failed to parse envelope`);
+        }
+      }
+
+      if (!fromAddress && req.body.from) {
+        const senderEmail = req.body.from;
+        const emailMatch = senderEmail.match(/<(.+?)>/) || [null, senderEmail];
+        fromAddress = (emailMatch[1] || senderEmail).trim().toLowerCase();
+        log(`Inbound: header from = ${fromAddress}`);
+      }
 
       if (!fromAddress) {
-        log("Inbound: No sender email found");
+        log("Inbound: No sender email found in request");
         return res.status(200).json({ message: "No sender" });
       }
 
@@ -166,31 +184,52 @@ export async function registerRoutes(
         return res.status(200).json({ message: "Unregistered sender" });
       }
 
+      log(`Inbound: Registered user found - ${registeredUser.name} (${registeredUser.email})`);
+
       const files = req.files as Express.Multer.File[] | undefined;
       const attachments = files || [];
+      log(`Inbound: ${attachments.length} file attachment(s) received`);
+      attachments.forEach((a, i) => {
+        log(`Inbound: attachment[${i}] name=${a.originalname} type=${a.mimetype} size=${a.size}`);
+      });
 
       let emailContent = "";
       let originalSubject = req.body.subject || "(forwarded email)";
 
-      const emlAttachment = attachments.find(
-        (a) => a.originalname?.endsWith(".eml") || a.mimetype === "message/rfc822"
-      );
-
-      if (emlAttachment) {
-        emailContent = emlAttachment.buffer.toString("utf-8");
+      if (req.body.email) {
+        emailContent = req.body.email;
+        log("Inbound: Using raw MIME email field");
         const subjectMatch = emailContent.match(/^Subject:\s*(.+)$/mi);
         if (subjectMatch) {
           originalSubject = subjectMatch[1].trim();
         }
       } else {
-        emailContent = [
-          req.body.headers || "",
-          "",
-          req.body.text || req.body.html || "",
-        ].join("\n");
+        const emlAttachment = attachments.find(
+          (a) =>
+            a.originalname?.endsWith(".eml") ||
+            a.originalname?.endsWith(".msg") ||
+            a.mimetype === "message/rfc822"
+        );
+
+        if (emlAttachment) {
+          emailContent = emlAttachment.buffer.toString("utf-8");
+          log(`Inbound: Using .eml attachment: ${emlAttachment.originalname}`);
+          const subjectMatch = emailContent.match(/^Subject:\s*(.+)$/mi);
+          if (subjectMatch) {
+            originalSubject = subjectMatch[1].trim();
+          }
+        } else {
+          emailContent = [
+            req.body.headers || "",
+            "",
+            req.body.text || req.body.html || "",
+          ].join("\n");
+          log("Inbound: Using parsed fields (headers + text/html)");
+        }
       }
 
       const result = analyzeEmail(emailContent);
+      log(`Inbound: Analysis result = ${result.level} (${result.reasons.length} reasons)`);
 
       const responseHtml = buildResponseHtml(result, originalSubject);
 
@@ -204,14 +243,18 @@ export async function registerRoutes(
           html: responseHtml,
         });
 
-        log(`Analysis sent to ${fromAddress}: ${result.level}`);
+        log(`Inbound: Analysis email sent to ${fromAddress}: ${result.level}`);
       } catch (sendErr: any) {
-        log(`SendGrid error: ${sendErr.message}`);
+        log(`Inbound SendGrid send error: ${sendErr.message}`);
+        if ((sendErr as any).response) {
+          log(`Inbound SendGrid response body: ${JSON.stringify((sendErr as any).response.body)}`);
+        }
       }
 
       return res.status(200).json({ message: "Processed" });
     } catch (error: any) {
       log(`Inbound processing error: ${error.message}`);
+      log(`Inbound error stack: ${error.stack}`);
       return res.status(200).json({ message: "Error" });
     }
   });
