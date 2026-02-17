@@ -5,30 +5,32 @@ EmailsGuard is an email threat analysis service. Users register on the website, 
 
 ## Architecture
 - **Frontend**: React + Vite + TailwindCSS + shadcn/ui components
-- **Backend**: Express.js with session-based auth
+- **Backend**: Express.js
 - **Database**: PostgreSQL (Drizzle ORM)
 - **Email**: SendGrid (via Replit connector integration) for sending analysis results
+- **AI**: OpenAI (via Replit AI Integrations) for enhanced threat analysis
 - **Inbound**: SendGrid Inbound Parse webhook at POST /api/inbound
 
 ## Key Files
 - `shared/schema.ts` - Database schema (users table)
-- `server/routes.ts` - API routes (auth + inbound webhook)
-- `server/emailAnalyzer.ts` - Threat analysis engine
+- `server/routes.ts` - API routes (registration, check status, inbound webhook)
+- `server/emailAnalyzer.ts` - Threat analysis engine (rule-based + AI-powered)
 - `server/sendgrid.ts` - SendGrid client (Replit connector)
 - `server/storage.ts` - Database storage layer
 - `server/db.ts` - Database connection
-- `client/src/pages/` - All frontend pages (home, register, login, dashboard, instructions)
+- `client/src/pages/` - Frontend pages (home, register, check-status, instructions)
 
 ## API Routes
 - POST /api/auth/register - User registration
-- POST /api/auth/login - User login
-- POST /api/auth/logout - User logout
-- GET /api/auth/me - Get current user
+- POST /api/auth/check - Check if email is registered (returns registered status + name)
 - POST /api/inbound - SendGrid Inbound Parse webhook (receives forwarded emails)
 
 ## Features
-- User registration and login with session-based auth
-- Email threat analysis (SPF, DKIM, DMARC, phishing, URL analysis, attachment checking)
+- User registration (no login required - service works via email forwarding)
+- Check registration status by email
+- AI-enhanced email threat analysis (rule-based + OpenAI GPT)
+- Analysis of SPF, DKIM, DMARC, phishing, URLs, attachments, social engineering
+- Response emails include original email metadata (from, to, subject, date)
 - SendGrid integration for sending response emails
 - Instructions for forwarding emails as attachments in Outlook and Gmail
 - Disclaimer on website and in response emails

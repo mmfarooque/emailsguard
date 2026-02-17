@@ -32,9 +32,9 @@ export default function Register() {
     onSuccess: () => {
       toast({
         title: "Registration successful",
-        description: "Your account has been created. You can now log in.",
+        description: "Your account is active. You can now forward emails for analysis.",
       });
-      navigate("/login");
+      navigate("/check");
     },
     onError: (error: Error) => {
       toast({
@@ -122,9 +122,9 @@ export default function Register() {
               </form>
             </Form>
             <p className="text-center text-sm text-muted-foreground mt-6">
-              Already have an account?{" "}
-              <Link href="/login" className="text-primary hover:underline" data-testid="link-to-login">
-                Log in
+              Already registered?{" "}
+              <Link href="/check" className="text-primary hover:underline" data-testid="link-to-check">
+                Check your status
               </Link>
             </p>
           </CardContent>

@@ -39,8 +39,8 @@ export default function Home() {
             <Link href="/instructions">
               <Button variant="ghost" data-testid="link-instructions">How It Works</Button>
             </Link>
-            <Link href="/login">
-              <Button variant="ghost" data-testid="link-login">Log In</Button>
+            <Link href="/check">
+              <Button variant="ghost" data-testid="link-check-status">Check Status</Button>
             </Link>
             <Link href="/register">
               <Button data-testid="link-register">Register</Button>
@@ -216,8 +216,8 @@ export default function Home() {
               <Link href="/register" className="text-sm text-muted-foreground hover:text-foreground">
                 Register
               </Link>
-              <Link href="/login" className="text-sm text-muted-foreground hover:text-foreground">
-                Log In
+              <Link href="/check" className="text-sm text-muted-foreground hover:text-foreground">
+                Check Status
               </Link>
             </nav>
           </div>
