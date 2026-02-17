@@ -229,9 +229,18 @@ export async function registerRoutes(
       }
 
       const result = await analyzeEmail(emailContent);
-      log(`Inbound: Analysis result = ${result.level} (${result.reasons.length} reasons)${result.aiInsight ? ' [AI-enhanced]' : ' [rule-based only]'}`);
 
-      const responseHtml = buildResponseHtml(result, originalSubject);
+      if (!result.metadata.subject && originalSubject) {
+        result.metadata.subject = originalSubject;
+      }
+      if (!result.metadata.subject) {
+        result.metadata.subject = "(no subject)";
+      }
+
+      log(`Inbound: Analysis result = ${result.level} (${result.reasons.length} reasons)${result.aiInsight ? ' [AI-enhanced]' : ' [rule-based only]'}`);
+      log(`Inbound: Original email from=${result.metadata.from} to=${result.metadata.to} subject=${result.metadata.subject} date=${result.metadata.date}`);
+
+      const responseHtml = buildResponseHtml(result);
 
       try {
         const { client, fromEmail } = await getUncachableSendGridClient();
@@ -239,7 +248,7 @@ export async function registerRoutes(
         await client.send({
           to: fromAddress,
           from: fromEmail,
-          subject: `[EmailsGuard] ${result.level} - Threat Analysis: ${originalSubject}`,
+          subject: `[EmailsGuard] ${result.level} - Threat Analysis: ${result.metadata.subject}`,
           html: responseHtml,
         });
 

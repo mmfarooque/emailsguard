@@ -2,11 +2,19 @@ import OpenAI from "openai";
 
 export type ThreatLevel = "GREEN" | "AMBER" | "RED";
 
+export interface EmailMetadata {
+  from: string;
+  to: string;
+  subject: string;
+  date: string;
+}
+
 export interface AnalysisResult {
   level: ThreatLevel;
   summary: string;
   reasons: string[];
   aiInsight?: string;
+  metadata: EmailMetadata;
 }
 
 const openai = new OpenAI({
@@ -226,6 +234,21 @@ Rules:
   }
 }
 
+function extractMetadata(rawEmail: string): EmailMetadata {
+  const getHeader = (name: string): string => {
+    const regex = new RegExp(`^${name}:\\s*(.+)$`, "mi");
+    const match = rawEmail.match(regex);
+    return match ? match[1].trim() : "";
+  };
+
+  return {
+    from: getHeader("From"),
+    to: getHeader("To"),
+    subject: getHeader("Subject"),
+    date: getHeader("Date"),
+  };
+}
+
 function ruleBasedAnalysis(rawEmail: string): { reasons: string[]; headers: string; body: string } {
   const reasons: string[] = [];
 
@@ -250,6 +273,7 @@ function ruleBasedAnalysis(rawEmail: string): { reasons: string[]; headers: stri
 
 export async function analyzeEmail(rawEmail: string): Promise<AnalysisResult> {
   const ruleResult = ruleBasedAnalysis(rawEmail);
+  const metadata = extractMetadata(rawEmail);
 
   const aiResult = await getAIAnalysis(rawEmail);
 
@@ -301,10 +325,19 @@ export async function analyzeEmail(rawEmail: string): Promise<AnalysisResult> {
     summary,
     reasons: allReasons,
     aiInsight: aiResult?.insight || undefined,
+    metadata,
   };
 }
 
-export function buildResponseHtml(result: AnalysisResult, originalSubject: string): string {
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function buildResponseHtml(result: AnalysisResult): string {
   const colorMap = {
     GREEN: { bg: "#dcfce7", text: "#166534", border: "#86efac", label: "GREEN - No Threat Detected" },
     AMBER: { bg: "#fef3c7", text: "#92400e", border: "#fcd34d", label: "AMBER - Potential Threat" },
@@ -312,17 +345,24 @@ export function buildResponseHtml(result: AnalysisResult, originalSubject: strin
   };
 
   const color = colorMap[result.level];
+  const meta = result.metadata;
 
   const reasonsList = result.reasons.length > 0
-    ? result.reasons.map(r => `<li style="margin-bottom:8px;color:#374151;">${r}</li>`).join("")
+    ? result.reasons.map(r => `<li style="margin-bottom:8px;color:#374151;">${escapeHtml(r)}</li>`).join("")
     : `<li style="color:#374151;">No specific threats were identified.</li>`;
 
   const aiInsightSection = result.aiInsight
     ? `<div style="background-color:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:16px;margin-bottom:20px;">
         <h3 style="color:#3730a3;font-size:14px;margin:0 0 8px;">AI Expert Assessment</h3>
-        <p style="color:#4338ca;font-size:14px;margin:0;line-height:1.5;">${result.aiInsight}</p>
+        <p style="color:#4338ca;font-size:14px;margin:0;line-height:1.5;">${escapeHtml(result.aiInsight)}</p>
       </div>`
     : "";
+
+  const metaRow = (label: string, value: string) =>
+    `<tr>
+      <td style="padding:4px 12px 4px 0;color:#6b7280;font-size:13px;font-weight:600;white-space:nowrap;vertical-align:top;">${label}</td>
+      <td style="padding:4px 0;color:#374151;font-size:13px;word-break:break-word;">${escapeHtml(value || "(not available)")}</td>
+    </tr>`;
 
   return `
 <!DOCTYPE html>
@@ -342,12 +382,19 @@ export function buildResponseHtml(result: AnalysisResult, originalSubject: strin
       <p style="color:${color.text};font-size:14px;margin:0;">${result.summary}</p>
     </div>
 
+    <div style="background-color:#ffffff;border:1px solid #e5e7eb;border-radius:8px;padding:20px;margin-bottom:20px;">
+      <h3 style="color:#1f2937;font-size:16px;margin:0 0 12px;">Original Email Details</h3>
+      <table style="width:100%;border-collapse:collapse;">
+        ${metaRow("From:", meta.from)}
+        ${metaRow("To:", meta.to)}
+        ${metaRow("Subject:", meta.subject)}
+        ${metaRow("Date:", meta.date)}
+      </table>
+    </div>
+
     ${aiInsightSection}
 
     <div style="background-color:#ffffff;border:1px solid #e5e7eb;border-radius:8px;padding:20px;margin-bottom:20px;">
-      <h3 style="color:#1f2937;font-size:16px;margin:0 0 4px;">Analysed Email</h3>
-      <p style="color:#6b7280;font-size:14px;margin:0 0 16px;">Subject: ${originalSubject || "(no subject)"}</p>
-
       <h3 style="color:#1f2937;font-size:16px;margin:0 0 12px;">Analysis Details</h3>
       <ul style="padding-left:20px;margin:0;">
         ${reasonsList}
