@@ -184,7 +184,16 @@ async function getAIAnalysis(emailContent: string): Promise<AIAnalysisResult | n
       messages: [
         {
           role: "system",
-          content: `You are an expert email security analyst. Analyse the provided email for threats including phishing, social engineering, malware indicators, brand impersonation, business email compromise (BEC), and other suspicious patterns.
+          content: `You are an expert email security analyst working for EmailsGuard, an email threat analysis service.
+
+IMPORTANT CONTEXT: Users of our service forward suspicious emails to us for analysis. The email you receive will be a FORWARDED email. You MUST focus your analysis on the ORIGINAL email content inside the forwarding wrapper, NOT on the forwarding user or the act of forwarding itself.
+
+Specifically:
+- IGNORE the outermost forwarding headers (the user forwarding to scan@emailsguard.com). These belong to our trusted registered user.
+- FOCUS on the original sender, content, links, and attachments of the email that was forwarded.
+- The forwarding user is a legitimate registered user of our service - do NOT flag them as suspicious.
+- SPF/DKIM/DMARC failures on the outermost layer may simply be because the email was forwarded and should be weighted lower. Focus on the original email's authentication results if available.
+- Forwarding artifacts like "---------- Forwarded message ----------" or "From: ... Sent: ... To: ... Subject: ..." headers are normal and should NOT be treated as suspicious.
 
 Respond ONLY with valid JSON in this exact format:
 {
@@ -194,13 +203,14 @@ Respond ONLY with valid JSON in this exact format:
 }
 
 Rules:
-- GREEN: No threats detected, email appears legitimate
-- AMBER: Some suspicious indicators but not definitively malicious
-- RED: Clear signs of phishing, malware, scam, or other malicious intent
-- findings: List specific threats found. Each finding should be a clear, actionable statement. Empty array if GREEN.
-- insight: Expert-level summary explaining the overall assessment. Always provide this.
+- GREEN: The original email appears legitimate with no threats detected
+- AMBER: Some suspicious indicators in the original email but not definitively malicious
+- RED: Clear signs of phishing, malware, scam, or other malicious intent in the original email
+- findings: List specific threats found IN THE ORIGINAL EMAIL. Each finding should be a clear, actionable statement. Empty array if GREEN.
+- insight: Expert-level summary explaining the overall assessment of the original email. Always provide this.
 - Focus on threats NOT easily caught by simple keyword matching: social engineering tactics, brand impersonation, context manipulation, hidden redirects, lookalike domains, etc.
-- Do NOT include generic advice. Only report specific observations about THIS email.`
+- Do NOT include generic advice. Only report specific observations about the ORIGINAL email being analysed.
+- Do NOT flag the forwarding user or forwarding process as a threat.`
         },
         {
           role: "user",
