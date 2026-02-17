@@ -1,10 +1,18 @@
+import OpenAI from "openai";
+
 export type ThreatLevel = "GREEN" | "AMBER" | "RED";
 
 export interface AnalysisResult {
   level: ThreatLevel;
   summary: string;
   reasons: string[];
+  aiInsight?: string;
 }
+
+const openai = new OpenAI({
+  apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY,
+  baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL,
+});
 
 const SUSPICIOUS_TLDS = [
   ".xyz", ".top", ".club", ".work", ".click", ".link", ".info", ".gq", ".ml", ".cf",
@@ -153,7 +161,72 @@ function checkAttachmentNames(body: string): string[] {
   return threats;
 }
 
-export function analyzeEmail(rawEmail: string): AnalysisResult {
+interface AIAnalysisResult {
+  threatLevel: "GREEN" | "AMBER" | "RED";
+  findings: string[];
+  insight: string;
+}
+
+async function getAIAnalysis(emailContent: string): Promise<AIAnalysisResult | null> {
+  try {
+    const truncated = emailContent.substring(0, 8000);
+
+    const response = await openai.chat.completions.create({
+      model: "gpt-4.1-mini",
+      messages: [
+        {
+          role: "system",
+          content: `You are an expert email security analyst. Analyse the provided email for threats including phishing, social engineering, malware indicators, brand impersonation, business email compromise (BEC), and other suspicious patterns.
+
+Respond ONLY with valid JSON in this exact format:
+{
+  "threatLevel": "GREEN" | "AMBER" | "RED",
+  "findings": ["finding 1", "finding 2"],
+  "insight": "A concise 1-2 sentence expert summary of the overall threat assessment"
+}
+
+Rules:
+- GREEN: No threats detected, email appears legitimate
+- AMBER: Some suspicious indicators but not definitively malicious
+- RED: Clear signs of phishing, malware, scam, or other malicious intent
+- findings: List specific threats found. Each finding should be a clear, actionable statement. Empty array if GREEN.
+- insight: Expert-level summary explaining the overall assessment. Always provide this.
+- Focus on threats NOT easily caught by simple keyword matching: social engineering tactics, brand impersonation, context manipulation, hidden redirects, lookalike domains, etc.
+- Do NOT include generic advice. Only report specific observations about THIS email.`
+        },
+        {
+          role: "user",
+          content: `Analyse this email for security threats:\n\n${truncated}`
+        }
+      ],
+      max_tokens: 1024,
+      temperature: 0.1,
+    });
+
+    const content = response.choices[0]?.message?.content?.trim();
+    if (!content) return null;
+
+    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+
+    const parsed = JSON.parse(jsonMatch[0]);
+
+    if (!parsed.threatLevel || !["GREEN", "AMBER", "RED"].includes(parsed.threatLevel)) {
+      return null;
+    }
+
+    return {
+      threatLevel: parsed.threatLevel,
+      findings: Array.isArray(parsed.findings) ? parsed.findings.map((f: any) => String(f)) : [],
+      insight: typeof parsed.insight === "string" ? parsed.insight : "",
+    };
+  } catch (error: any) {
+    console.error(`AI analysis error: ${error.message}`);
+    return null;
+  }
+}
+
+function ruleBasedAnalysis(rawEmail: string): { reasons: string[]; headers: string; body: string } {
   const reasons: string[] = [];
 
   const headerBodySplit = rawEmail.indexOf("\r\n\r\n") !== -1
@@ -172,25 +245,63 @@ export function analyzeEmail(rawEmail: string): AnalysisResult {
 
   reasons.push(...checkAttachmentNames(rawEmail));
 
-  let level: ThreatLevel;
-  if (reasons.length === 0) {
-    level = "GREEN";
-  } else if (reasons.length <= 2) {
-    level = "AMBER";
-  } else {
-    level = "RED";
+  return { reasons, headers, body };
+}
+
+export async function analyzeEmail(rawEmail: string): Promise<AnalysisResult> {
+  const ruleResult = ruleBasedAnalysis(rawEmail);
+
+  const aiResult = await getAIAnalysis(rawEmail);
+
+  const allReasons = [...ruleResult.reasons];
+
+  if (aiResult && aiResult.findings.length > 0) {
+    const existingLower = new Set(allReasons.map(r => r.toLowerCase()));
+    for (const finding of aiResult.findings) {
+      const isDuplicate = Array.from(existingLower).some(existing =>
+        existing.includes(finding.toLowerCase().substring(0, 30)) ||
+        finding.toLowerCase().includes(existing.substring(0, 30))
+      );
+      if (!isDuplicate) {
+        allReasons.push(`[AI] ${finding}`);
+      }
+    }
   }
+
+  const threatLevels: ThreatLevel[] = [];
+
+  if (allReasons.length === 0) {
+    threatLevels.push("GREEN");
+  } else if (allReasons.length <= 2) {
+    threatLevels.push("AMBER");
+  } else {
+    threatLevels.push("RED");
+  }
+
+  if (aiResult) {
+    threatLevels.push(aiResult.threatLevel);
+  }
+
+  const levelPriority: Record<ThreatLevel, number> = { GREEN: 0, AMBER: 1, RED: 2 };
+  const level = threatLevels.reduce((highest, current) =>
+    levelPriority[current] > levelPriority[highest] ? current : highest
+  );
 
   let summary: string;
   if (level === "GREEN") {
-    summary = "No threats detected. This email appears safe based on our analysis of headers, links, content, and attachments.";
+    summary = "No threats detected. This email appears safe based on our rule-based and AI-powered analysis of headers, links, content, and attachments.";
   } else if (level === "AMBER") {
     summary = "Potential threat detected. This email shows some warning signs. Exercise caution - verify the sender independently before taking any action.";
   } else {
     summary = "Threat detected! This email shows multiple indicators of malicious intent. Do not click any links, download attachments, or respond to this email. Delete it immediately.";
   }
 
-  return { level, summary, reasons };
+  return {
+    level,
+    summary,
+    reasons: allReasons,
+    aiInsight: aiResult?.insight || undefined,
+  };
 }
 
 export function buildResponseHtml(result: AnalysisResult, originalSubject: string): string {
@@ -205,6 +316,13 @@ export function buildResponseHtml(result: AnalysisResult, originalSubject: strin
   const reasonsList = result.reasons.length > 0
     ? result.reasons.map(r => `<li style="margin-bottom:8px;color:#374151;">${r}</li>`).join("")
     : `<li style="color:#374151;">No specific threats were identified.</li>`;
+
+  const aiInsightSection = result.aiInsight
+    ? `<div style="background-color:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:16px;margin-bottom:20px;">
+        <h3 style="color:#3730a3;font-size:14px;margin:0 0 8px;">AI Expert Assessment</h3>
+        <p style="color:#4338ca;font-size:14px;margin:0;line-height:1.5;">${result.aiInsight}</p>
+      </div>`
+    : "";
 
   return `
 <!DOCTYPE html>
@@ -223,6 +341,8 @@ export function buildResponseHtml(result: AnalysisResult, originalSubject: strin
       </h2>
       <p style="color:${color.text};font-size:14px;margin:0;">${result.summary}</p>
     </div>
+
+    ${aiInsightSection}
 
     <div style="background-color:#ffffff;border:1px solid #e5e7eb;border-radius:8px;padding:20px;margin-bottom:20px;">
       <h3 style="color:#1f2937;font-size:16px;margin:0 0 4px;">Analysed Email</h3>

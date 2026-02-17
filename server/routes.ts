@@ -228,8 +228,8 @@ export async function registerRoutes(
         }
       }
 
-      const result = analyzeEmail(emailContent);
-      log(`Inbound: Analysis result = ${result.level} (${result.reasons.length} reasons)`);
+      const result = await analyzeEmail(emailContent);
+      log(`Inbound: Analysis result = ${result.level} (${result.reasons.length} reasons)${result.aiInsight ? ' [AI-enhanced]' : ' [rule-based only]'}`);
 
       const responseHtml = buildResponseHtml(result, originalSubject);
 
