@@ -1,7 +1,7 @@
 import type { Express, Request, Response } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { registerSchema } from "@shared/schema";
+import { registerSchema, commentFormSchema } from "@shared/schema";
 import { fromError } from "zod-validation-error";
 import session from "express-session";
 import connectPgSimple from "connect-pg-simple";
@@ -12,6 +12,8 @@ import { getUncachableSendGridClient } from "./sendgrid";
 import { analyzeEmail, buildResponseHtml } from "./emailAnalyzer";
 import { log } from "./index";
 import multer from "multer";
+import { generateCaptcha, verifyCaptcha } from "./captcha";
+import { containsProfanity } from "./profanityFilter";
 
 const scryptAsync = promisify(scrypt);
 
@@ -60,9 +62,23 @@ export async function registerRoutes(
     })
   );
 
+  app.get("/api/captcha", (_req: Request, res: Response) => {
+    const captcha = generateCaptcha();
+    return res.json(captcha);
+  });
+
   app.post("/api/auth/register", async (req: Request, res: Response) => {
     try {
-      const parsed = registerSchema.safeParse(req.body);
+      const { captchaId, captchaAnswer, ...formData } = req.body;
+
+      if (!captchaId || captchaAnswer === undefined) {
+        return res.status(400).json({ message: "Please complete the security check." });
+      }
+      if (!verifyCaptcha(captchaId, Number(captchaAnswer))) {
+        return res.status(400).json({ message: "Incorrect security answer. Please try again." });
+      }
+
+      const parsed = registerSchema.safeParse(formData);
       if (!parsed.success) {
         return res.status(400).json({ message: fromError(parsed.error).toString() });
       }
@@ -115,6 +131,44 @@ export async function registerRoutes(
     }
   });
 
+  app.get("/api/comments", async (_req: Request, res: Response) => {
+    try {
+      const allComments = await storage.getComments();
+      return res.json(allComments);
+    } catch (error: any) {
+      log(`Get comments error: ${error.message}`);
+      return res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
+  app.post("/api/comments", async (req: Request, res: Response) => {
+    try {
+      const { captchaId, captchaAnswer, ...formData } = req.body;
+
+      if (!captchaId || captchaAnswer === undefined) {
+        return res.status(400).json({ message: "Please complete the security check." });
+      }
+      if (!verifyCaptcha(captchaId, Number(captchaAnswer))) {
+        return res.status(400).json({ message: "Incorrect security answer. Please try again." });
+      }
+
+      const parsed = commentFormSchema.safeParse(formData);
+      if (!parsed.success) {
+        return res.status(400).json({ message: fromError(parsed.error).toString() });
+      }
+
+      if (containsProfanity(parsed.data.name) || containsProfanity(parsed.data.message)) {
+        return res.status(400).json({ message: "Your comment contains inappropriate language. Please keep it respectful." });
+      }
+
+      const comment = await storage.createComment(parsed.data);
+      return res.status(201).json(comment);
+    } catch (error: any) {
+      log(`Create comment error: ${error.message}`);
+      return res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
   app.post("/api/inbound", upload.any(), async (req: Request, res: Response) => {
     try {
       log("Inbound email received via SendGrid webhook");
@@ -153,6 +207,44 @@ export async function registerRoutes(
       }
 
       log(`Inbound: Registered user found - ${registeredUser.name} (${registeredUser.email})`);
+
+      if (registeredUser.lastAnalysisAt) {
+        const lastDate = new Date(registeredUser.lastAnalysisAt);
+        const now = new Date();
+        const isSameDay = lastDate.getUTCFullYear() === now.getUTCFullYear() &&
+          lastDate.getUTCMonth() === now.getUTCMonth() &&
+          lastDate.getUTCDate() === now.getUTCDate();
+
+        if (isSameDay) {
+          log(`Inbound: Daily limit reached for ${fromAddress}`);
+
+          try {
+            const { client, fromEmail } = await getUncachableSendGridClient();
+            await client.send({
+              to: fromAddress,
+              from: fromEmail,
+              subject: "[EmailsGuard] Daily Limit Reached",
+              html: `
+                <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+                  <h2 style="color: #1a56db;">EmailsGuard</h2>
+                  <p>Hi ${registeredUser.name},</p>
+                  <p>You have already used your daily email analysis. During our <strong>beta period</strong>, each user is limited to <strong>1 analysis per day</strong>.</p>
+                  <p>We are working to increase this capacity soon. Please try again tomorrow.</p>
+                  <p style="color: #666; font-size: 12px; margin-top: 30px;">
+                    <strong>Disclaimer:</strong> EmailsGuard provides automated email threat analysis as a supplementary security tool only.
+                    It is not a substitute for professional cybersecurity advice.
+                  </p>
+                </div>
+              `,
+            });
+            log(`Inbound: Rate limit notification sent to ${fromAddress}`);
+          } catch (sendErr: any) {
+            log(`Inbound: Failed to send rate limit email: ${sendErr.message}`);
+          }
+
+          return res.status(200).json({ message: "Daily limit reached" });
+        }
+      }
 
       const files = req.files as Express.Multer.File[] | undefined;
       const attachments = files || [];
@@ -195,6 +287,8 @@ export async function registerRoutes(
           log("Inbound: Using parsed fields (headers + text/html)");
         }
       }
+
+      await storage.updateLastAnalysisAt(registeredUser.id, new Date());
 
       const result = await analyzeEmail(emailContent);
 

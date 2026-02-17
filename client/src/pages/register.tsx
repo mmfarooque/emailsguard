@@ -5,28 +5,59 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { registerSchema, type RegisterInput } from "@shared/schema";
-import { useMutation } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import { Shield, ArrowLeft, Loader2 } from "lucide-react";
+import { Shield, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 import { Link, useLocation } from "wouter";
+import { z } from "zod";
+import { useState } from "react";
+
+const registerWithCaptchaSchema = registerSchema.extend({
+  captchaAnswer: z.string().min(1, "Please answer the security question"),
+});
+
+type RegisterWithCaptcha = z.infer<typeof registerWithCaptchaSchema>;
 
 export default function Register() {
   const { toast } = useToast();
   const [, navigate] = useLocation();
+  const [captchaKey, setCaptchaKey] = useState(0);
 
-  const form = useForm<RegisterInput>({
-    resolver: zodResolver(registerSchema),
+  const captchaQuery = useQuery<{ id: string; question: string }>({
+    queryKey: ["/api/captcha", "register", captchaKey],
+    queryFn: async () => {
+      const res = await fetch("/api/captcha");
+      if (!res.ok) throw new Error("Failed to load captcha");
+      return res.json();
+    },
+    staleTime: 0,
+  });
+
+  const form = useForm<RegisterWithCaptcha>({
+    resolver: zodResolver(registerWithCaptchaSchema),
     defaultValues: {
       email: "",
       name: "",
       password: "",
+      captchaAnswer: "",
     },
   });
 
+  const refreshCaptcha = () => {
+    setCaptchaKey((k) => k + 1);
+    form.setValue("captchaAnswer", "");
+  };
+
   const mutation = useMutation({
-    mutationFn: async (data: RegisterInput) => {
-      const res = await apiRequest("POST", "/api/auth/register", data);
+    mutationFn: async (data: RegisterWithCaptcha) => {
+      const res = await apiRequest("POST", "/api/auth/register", {
+        name: data.name,
+        email: data.email,
+        password: data.password,
+        captchaId: captchaQuery.data?.id,
+        captchaAnswer: Number(data.captchaAnswer),
+      });
       return await res.json();
     },
     onSuccess: () => {
@@ -37,6 +68,7 @@ export default function Register() {
       navigate("/check");
     },
     onError: (error: Error) => {
+      refreshCaptcha();
       toast({
         title: "Registration failed",
         description: error.message,
@@ -109,7 +141,39 @@ export default function Register() {
                     </FormItem>
                   )}
                 />
-                <Button type="submit" className="w-full" disabled={mutation.isPending} data-testid="button-submit-register">
+                <FormField
+                  control={form.control}
+                  name="captchaAnswer"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Security Check</FormLabel>
+                      <div className="flex items-center gap-2 mb-2">
+                        <span className="text-sm font-medium bg-muted px-3 py-2 rounded-md flex-1" data-testid="text-captcha-question">
+                          {captchaQuery.data?.question ?? "Loading..."}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          onClick={refreshCaptcha}
+                          data-testid="button-refresh-captcha"
+                        >
+                          <RefreshCw className="w-4 h-4" />
+                        </Button>
+                      </div>
+                      <FormControl>
+                        <Input
+                          type="number"
+                          placeholder="Your answer"
+                          data-testid="input-captcha"
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <Button type="submit" className="w-full" disabled={mutation.isPending || !captchaQuery.data} data-testid="button-submit-register">
                   {mutation.isPending ? (
                     <>
                       <Loader2 className="w-4 h-4 mr-2 animate-spin" />
